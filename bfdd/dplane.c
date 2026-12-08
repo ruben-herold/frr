@@ -706,9 +706,30 @@ read_again:
 skip_read:
 	while (rlen > 0) {
 		bh = (struct bfddp_message_header *)stream_pnt(bdc->inbuf);
-		/* Not enough data read. */
-		if (ntohs(bh->length) > rlen)
+
+		/*
+		 * Not enough data read to know the length. A caller that does not
+		 * wait for an answer goes back to the event loop: the socket of
+		 * an accepted connection blocks, and a peer that stops in the
+		 * middle of a message would stop the daemon with it.
+		 */
+		if (rlen < sizeof(*bh) || ntohs(bh->length) > rlen) {
+			if (!id)
+				return 0;
 			goto read_again;
+		}
+
+		/*
+		 * A message is at least its header. A shorter length is a peer
+		 * that cannot be parsed, and a length of 0 would never consume
+		 * what was read.
+		 */
+		if (ntohs(bh->length) < sizeof(*bh)) {
+			zlog_err("%s: bad data plane message length: %u", __func__,
+				 ntohs(bh->length));
+			bfd_dplane_ctx_free(bdc);
+			return -1;
+		}
 
 		/* Account full message read. */
 		bdc->in_msgs++;
